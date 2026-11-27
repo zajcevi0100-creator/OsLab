@@ -1,3 +1,6 @@
+// Сборка:
+//	sudo apt install libssl-dev
+//	g++ -std=c++17 -O2 -Wall -Wextra main.cpp -o lab3 -lssl -lcrypto
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -7,10 +10,10 @@
 #include <sstream>
 #include <iomanip>
 #include <system_error>
+#include <sys/stat.h>
 #include <openssl/evp.h>
 
 namespace filesystem = std::filesystem;
-
 bool get_sha1(const filesystem::path& path, std::string& result) {
 	std::ifstream file(path, std::ios::binary);
 	if (!file)
@@ -20,7 +23,7 @@ bool get_sha1(const filesystem::path& path, std::string& result) {
 		return false;
 	bool success = EVP_DigestInit_ex(context,EVP_sha1(), nullptr) == 1;
 	char buffer[4096];
-	while (success&& file) {
+	while (success && file) {
 		file.read(buffer, sizeof(buffer));
 		std::streamsize count = file.gcount();
 		if (count > 0 && EVP_DigestUpdate(context, buffer, static_cast<size_t>(count)) != 1) {
@@ -45,10 +48,22 @@ bool get_sha1(const filesystem::path& path, std::string& result) {
 	return true;
 }
 
+bool same_filesystem(const filesystem::path& a, const filesystem::path& b) {
+	struct stat sa{}, sb{};
+	if (::stat(a.c_str(), &sa) != 0)
+		return false;
+	if (::stat(b.c_str(), &sb) != 0)
+		return false;
+	return sa.st_dev == sb.st_dev;
+}
 bool replace_with_link(const filesystem::path& original, const filesystem::path& duplicate) {
 	std::error_code error;
 	if (filesystem::equivalent(original, duplicate, error) && !error)
 		return false;
+	if (!same_filesystem(original, duplicate)) {
+		std::cerr << "Разные фс: " << original  << " и " <<duplicate << " - ссылка невозможна\n";
+		return false;
+	}
 	filesystem::path temporary;
 	bool created = false;
 	for (int i  = 0; i < 1000; i++) {
@@ -84,9 +99,10 @@ bool replace_with_link(const filesystem::path& original, const filesystem::path&
 	}
 	return true;
 }
+
 int main(int argc, char* argv[]) {
 	if(argc != 2) {
-		std::cout << "Использование: " << argv[0]  <<  "<каталог>\n";
+		std::cout << "Использование: " << argv[0]  <<  " <каталог>\n";
 		return 1;
 	}
 	filesystem::path directory = argv[1];
@@ -100,32 +116,32 @@ int main(int argc, char* argv[]) {
 
 	filesystem::recursive_directory_iterator end;
 	while(iterator != end) {
-		if(error) {
-			std::cerr << "Ошибка обхода: " << error.message() << '\n';
+		std::error_code type_error;
+		filesystem::file_status status = iterator->symlink_status(type_error);
+		if (!type_error	&& filesystem::is_regular_file(status)) 
+			files.push_back(iterator->path());
+		iterator.increment(error);
+		if (error) {
+			std::cerr << "Ошибка обхода: " <<error.message() << '\n';
 			error.clear();
-			} else {
-				std::error_code type_error;
-				filesystem::file_status status = iterator->symlink_status(type_error);
-				if (!type_error	&& filesystem::is_regular_file(status)) files.push_back(iterator->path());
-			}
-			iterator.increment(error);
 		}
-		std::map<std::string, filesystem::path> hashes;
-		for (const filesystem::path& path:files){
-			std::string hash;
-			if (!get_sha1(path, hash)) {
-				std::cerr << "Не удалось вычислить хэш:  " << path  << '\n';
-				continue;
-			}
-			auto  found = hashes.find(hash);
-			if (found == hashes.end()) {
-				hashes[hash] = path;
-			} else {
-				if (replace_with_link(found->second, path)) {
-					std::cout << "Жесткая ссылка: " << path << " -> "  << found->second << '\n';
-				}
+	} 
+	std::map<std::string, filesystem::path> hashes;
+	for (const filesystem::path& path:files){
+		std::string hash;
+		if (!get_sha1(path, hash)) {
+			std::cerr << "Не удалось вычислить хэш:  " << path  << '\n';
+			continue;
+		}
+		auto  found = hashes.find(hash);
+		if (found == hashes.end()) {
+			hashes[hash] = path;
+		} else {
+			if (replace_with_link(found->second, path)) {
+				std::cout << "Жесткая ссылка: " << path << " -> "  << found->second << '\n';
 			}
 		}
-		std::cout << "Обработка завершена. Файлов было проверено:  " << files.size() << '\n';
-		return 0;
+	}
+	std::cout << "Обработка завершена. Файлов было проверено:  " << files.size() << '\n';
+	return 0;
 }
